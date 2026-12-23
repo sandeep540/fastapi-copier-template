@@ -12,5 +12,6 @@ docs/
 tests/
 docker/
 *.md
+!README.md
 compose*.yaml
 Makefile
