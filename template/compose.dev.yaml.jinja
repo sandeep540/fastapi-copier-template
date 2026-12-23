@@ -1,0 +1,16 @@
+services:
+  app:
+    environment:
+      ENVIRONMENT: development
+      LOG_LEVEL: DEBUG
+      LOG_FORMAT: "{{ default_log_format }}"
+      ENABLE_DOCS: "true"
+    volumes:
+      - ./src:/app/src:ro
+      - ./migrations:/app/migrations:ro
+    command:
+      [
+        "sh",
+        "-c",
+        "exec uvicorn {{ package_name }}.main:app --host 0.0.0.0 --port ${PORT:-8000} --reload --reload-dir /app/src",
+      ]

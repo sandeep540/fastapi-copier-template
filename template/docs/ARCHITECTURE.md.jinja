@@ -1,0 +1,19 @@
+# Architecture
+
+{{ project_name }} is a backend REST API service. Any frontend UI lives in a separate repository and consumes this service via its REST API and OpenAPI schema (`/openapi.json`).
+
+## Layering
+- **Router** (`domains/*/router.py`, `api/v1/*`): HTTP request/response handling and status codes.
+- **Schemas** (`domains/*/schemas.py`, `integrations/*/schemas.py`): Pydantic v2 contracts. SQLAlchemy models are never returned directly.
+- **Service** (`domains/*/service.py`, `integrations/*/service.py`): business logic and explicit transaction boundaries.
+- **Repository** (`domains/*/repository.py`): thin SQLAlchemy persistence helpers.
+- **Models** (`domains/*/models.py`): SQLAlchemy 2.x ORM models.
+- **Infrastructure** (`infrastructure/database.py`): AsyncEngine, session factory, and health probe.
+- **Core** (`core/`): settings, Loguru logging, RFC 9457 Problem Details, middleware, native FastAPI OpenTelemetry config.
+
+## Lifespan-managed shared resources
+`create_app()` initializes and disposes:
+1. SQLAlchemy `AsyncEngine` and `async_sessionmaker`
+2. Shared `httpx.AsyncClient` for `example_api`
+
+Neither database engines nor HTTP clients are created per request.

@@ -1,0 +1,22 @@
+# Deployment
+
+This service builds into a portable, non-root OCI/Docker container that binds to `0.0.0.0:$PORT`.
+
+## Release workflow
+1. Build and tag an immutable image:
+   ```bash
+   docker build -t <registry>/{{ project_slug }}:<tag> .
+   ```
+2. Push to your container registry.
+3. Inject environment variables and secrets via your hosting platform's secret manager (never commit secrets).
+4. Run Alembic migrations as a separate one-off step before traffic shift:
+   ```bash
+   alembic upgrade head
+   ```
+5. Roll out the new image with `/health/live` (liveness) and `/health/ready` (readiness) probes.
+6. Roll back by redeploying the previous immutable image tag/digest.
+
+## Local production simulation
+```bash
+docker compose -f compose.yaml -f compose.prod.yaml up --build
+```

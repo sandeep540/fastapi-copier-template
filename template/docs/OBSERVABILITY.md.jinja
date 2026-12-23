@@ -1,0 +1,18 @@
+# Observability
+
+## Loguru logging
+Configured centrally in `core/logging.py`:
+- **Development (`LOG_FORMAT=pretty`)**: human-readable stdout lines with millisecond timestamp, severity, module/function/line, request ID, and message.
+- **Production (`LOG_FORMAT=json`)**: single-line JSON to stdout with `timestamp` (UTC), `severity`, `message`, `service`, `environment`, `module`, `function`, `line`, `request_id`, `trace_id`, `span_id`, and sanitized `exception`.
+- Secrets, tokens, passwords, and API keys are redacted. Full request/response bodies are never logged by default.
+- No log files are written in containers.
+
+## Native FastAPI OpenTelemetry
+FastAPI's built-in `telemetry` parameter (`core/telemetry.py`) handles tracing, metrics, and operation spans without adding a duplicate FastAPI instrumentation package. Health probes (`/health/live`, `/health/ready`) are excluded.
+
+### Metric label conventions
+Use low-cardinality labels only (route template, HTTP method, status code/class, upstream name). Never use `request_id`, raw URLs with IDs, or exception messages as metric labels.
+{% if include_openobserve %}
+## Local OpenObserve
+OpenObserve runs in `compose.yaml` on port `5080`. See `docker/observability/README.md` for OTLP endpoints and local credential setup.
+{% endif %}

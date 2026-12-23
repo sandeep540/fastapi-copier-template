@@ -1,0 +1,25 @@
+# Local OpenObserve Observability
+
+OpenObserve is configured in `compose.yaml` to receive OTLP/HTTP telemetry on port `5080`:
+
+- **Traces:** `http://openobserve:5080/api/default/v1/traces`
+- **Metrics:** `http://openobserve:5080/api/default/v1/metrics`
+- **Logs (optional):** `http://openobserve:5080/api/default/v1/logs`
+- **UI:** `http://localhost:5080`
+
+## Enabling OTLP export from the app
+
+1. Set local credentials in `.env` (`ZO_ROOT_USER_EMAIL` and `ZO_ROOT_USER_PASSWORD`).
+2. Compute the Base64 Basic auth header value for `email:password`:
+   ```bash
+   python3 -c 'import base64; print(base64.b64encode(b"root@example.com:change-me-local-only").decode())'
+   ```
+3. Set in `.env`:
+   ```dotenv
+   FASTAPI_OTEL_AUTO_CONFIGURE=true
+   OTEL_EXPORTER_OTLP_ENDPOINT=http://openobserve:5080/api/default
+   OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+   OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic <base64_value>
+   ```
+
+> **Note:** Local OpenObserve data is stored in the `openobserve_data` named volume. Running `docker compose down -v` deletes persisted local data.

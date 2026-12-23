@@ -1,0 +1,27 @@
+# Development
+
+## Prerequisites
+- Python {{ python_version }}
+- [`uv`](https://docs.astral.sh/uv/)
+- Docker & Docker Compose (for local PostgreSQL{% if include_openobserve %} and OpenObserve{% endif %})
+
+## Common commands
+
+```bash
+make install       # uv sync --locked
+make dev           # FastAPI dev server with reload
+make test          # full pytest suite with coverage
+make test-unit     # fast offline unit tests (RESPX)
+make test-integration  # requires TEST_DATABASE_URL pointing at PostgreSQL
+{% if include_schemathesis %}make test-contract     # Schemathesis OpenAPI contract tests{% endif %}
+make lint          # ruff check + format --check
+make format        # ruff format + check --fix
+make typecheck     # pyright
+make skills        # link official FastAPI skill into .agents/skills
+```
+
+## Updating from the Copier template
+
+```bash
+uvx copier update
+```

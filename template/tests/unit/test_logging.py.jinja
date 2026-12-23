@@ -1,0 +1,95 @@
+"""Unit tests for Loguru formatting, JSON schema, context correlation, and redaction."""
+
+from __future__ import annotations
+
+import io
+import json
+
+import pytest
+from loguru import logger
+
+from {{ package_name }}.core.config import Settings
+from {{ package_name }}.core.logging import configure_logging, redact_text, request_id_var
+
+
+@pytest.mark.unit
+def test_json_logging_emits_required_fields_and_redacts() -> None:
+    buffer = io.StringIO()
+    settings = Settings(
+        environment="production",
+        log_format="json",
+        otel_service_name="orders-api",
+        log_include_backtrace=False,
+        log_include_diagnose=False,
+    )
+    configure_logging(settings, stream=buffer)
+
+    token = request_id_var.set("req-json-1")
+    try:
+        logger.bind(password="top-secret", ok="yes").info(
+            "User login with token=abc123def456"
+        )
+    finally:
+        request_id_var.reset(token)
+
+    line = buffer.getvalue().strip()
+    payload = json.loads(line)
+    for key in (
+        "timestamp",
+        "severity",
+        "message",
+        "service",
+        "environment",
+        "module",
+        "function",
+        "line",
+        "request_id",
+        "trace_id",
+        "span_id",
+    ):
+        assert key in payload
+
+    assert payload["timestamp"].endswith("Z")
+    assert payload["severity"] == "INFO"
+    assert payload["service"] == "orders-api"
+    assert payload["environment"] == "production"
+    assert payload["request_id"] == "req-json-1"
+    assert "abc123def456" not in payload["message"]
+    assert payload["extra"]["password"] == "[REDACTED]"
+    assert payload["extra"]["ok"] == "yes"
+
+
+@pytest.mark.unit
+def test_json_exception_logging_without_backtrace() -> None:
+    buffer = io.StringIO()
+    settings = Settings(environment="production", log_format="json", log_include_backtrace=False)
+    configure_logging(settings, stream=buffer)
+
+    try:
+        raise ValueError("bad api_key=xyz789")
+    except ValueError:
+        logger.exception("boom")
+
+    payload = json.loads(buffer.getvalue().strip())
+    assert payload["exception"]["type"] == "ValueError"
+    assert "xyz789" not in payload["exception"]["message"]
+    assert "traceback" not in payload["exception"]
+
+
+@pytest.mark.unit
+def test_pretty_logging_format_and_redaction() -> None:
+    buffer = io.StringIO()
+    settings = Settings(environment="development", log_format="pretty")
+    configure_logging(settings, stream=buffer)
+
+    logger.info("Calling upstream authorization=Bearer secret-token")
+    output = buffer.getvalue()
+    assert "INFO" in output
+    assert "secret-token" not in output
+    assert "[REDACTED]" in output
+
+
+@pytest.mark.unit
+def test_redact_text_handles_common_patterns() -> None:
+    assert "s3cr3t" not in redact_text("password=s3cr3t api_key=abc")
+    assert "abc" not in redact_text("password=s3cr3t api_key=abc")

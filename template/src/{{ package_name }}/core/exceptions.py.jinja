@@ -1,0 +1,145 @@
+"""RFC 9457 Problem Details exceptions and FastAPI exception handlers."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from loguru import logger
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from {{ package_name }}.core.logging import request_id_var
+
+PROBLEM_MEDIA_TYPE = "application/problem+json"
+
+
+class AppError(Exception):
+    """Base application exception mapped to RFC 9457 Problem Details."""
+
+    status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR
+    error_type: str = "about:blank"
+    title: str = "Internal Server Error"
+
+    def __init__(
+        self,
+        detail: str | None = None,
+        *,
+        internal_context: dict[str, Any] | None = None,
+    ):
+        super().__init__(detail or self.title)
+        self.detail = detail or self.title
+        self.internal_context = internal_context or {}
+
+
+class NotFoundError(AppError):
+    status_code = status.HTTP_404_NOT_FOUND
+    error_type = "urn:problem-type:not-found"
+    title = "Resource Not Found"
+
+
+class ConflictError(AppError):
+    status_code = status.HTTP_409_CONFLICT
+    error_type = "urn:problem-type:conflict"
+    title = "Conflict"
+
+
+class UpstreamTimeoutError(AppError):
+    status_code = status.HTTP_504_GATEWAY_TIMEOUT
+    error_type = "urn:problem-type:upstream-timeout"
+    title = "Upstream Timeout"
+
+
+class UpstreamBadResponseError(AppError):
+    status_code = status.HTTP_502_BAD_GATEWAY
+    error_type = "urn:problem-type:upstream-error"
+    title = "Upstream Service Error"
+
+
+def problem_response(
+    *,
+    status_code: int,
+    title: str,
+    detail: str,
+    error_type: str = "about:blank",
+    instance: str | None = None,
+    errors: list[dict[str, Any]] | None = None,
+) -> JSONResponse:
+    """Build an RFC 9457 Problem Details JSON response without leaking internals."""
+    body: dict[str, Any] = {
+        "type": error_type,
+        "title": title,
+        "status": status_code,
+        "detail": detail,
+        "instance": instance,
+        "request_id": request_id_var.get(),
+    }
+    if errors is not None:
+        body["errors"] = errors
+    return JSONResponse(status_code=status_code, content=body, media_type=PROBLEM_MEDIA_TYPE)
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """Attach consistent RFC 9457 exception handlers to the FastAPI app."""
+
+    @app.exception_handler(AppError)
+    async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
+        if exc.status_code >= 500:
+            logger.warning(
+                "Application error handled: {} ({})",
+                exc.title,
+                exc.status_code,
+                **exc.internal_context,
+            )
+        return problem_response(
+            status_code=exc.status_code,
+            title=exc.title,
+            detail=exc.detail,
+            error_type=exc.error_type,
+            instance=str(request.url.path),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        sanitized = [
+            {
+                "loc": list(err.get("loc", ())),
+                "msg": err.get("msg", ""),
+                "type": err.get("type", ""),
+            }
+            for err in exc.errors()
+        ]
+        return problem_response(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            title="Validation Error",
+            detail="Request validation failed.",
+            error_type="urn:problem-type:validation-error",
+            instance=str(request.url.path),
+            errors=sanitized,
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(
+        request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        return problem_response(
+            status_code=exc.status_code,
+            title="HTTP Error",
+            detail=str(exc.detail),
+            error_type="about:blank",
+            instance=str(request.url.path),
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_exception(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled exception on path {}", request.url.path)
+        return problem_response(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            title="Internal Server Error",
+            detail="An unexpected error occurred.",
+            error_type="about:blank",
+            instance=str(request.url.path),
+        )

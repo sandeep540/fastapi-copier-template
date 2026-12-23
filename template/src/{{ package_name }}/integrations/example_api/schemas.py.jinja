@@ -1,0 +1,13 @@
+"""Pydantic schemas for the external example REST API integration."""
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ExternalResourceResponse(BaseModel):
+    """Validated response payload returned by the upstream example API."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    status: str = Field(min_length=1)

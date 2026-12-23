@@ -1,0 +1,10 @@
+"""Root router for API v1."""
+
+from fastapi import APIRouter
+
+from {{ package_name }}.api.v1.integrations import router as integrations_router
+from {{ package_name }}.domains.items.router import router as items_router
+
+api_v1_router = APIRouter()
+api_v1_router.include_router(items_router)
+api_v1_router.include_router(integrations_router)

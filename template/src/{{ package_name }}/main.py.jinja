@@ -1,0 +1,86 @@
+"""FastAPI application factory and lifespan management."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from loguru import logger
+
+from {{ package_name }}.api.v1.health import router as health_router
+from {{ package_name }}.api.v1.router import api_v1_router
+from {{ package_name }}.core.config import Settings, get_settings
+from {{ package_name }}.core.exceptions import register_exception_handlers
+from {{ package_name }}.core.logging import configure_logging
+from {{ package_name }}.core.middleware import BodySizeLimitMiddleware, RequestIDMiddleware
+from {{ package_name }}.core.telemetry import build_telemetry_config
+from {{ package_name }}.infrastructure.database import create_engine, create_session_factory
+from {{ package_name }}.integrations.example_api.client import ExampleAPIClient, build_async_client
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure a FastAPI application instance."""
+    resolved = settings or get_settings()
+    configure_logging(resolved)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        logger.info("Starting {} ({})", resolved.app_name, resolved.environment)
+        db_engine = create_engine(resolved)
+        http_client = build_async_client(
+            base_url=resolved.example_api_base_url,
+            timeout_seconds=resolved.example_api_timeout_seconds,
+        )
+        app.state.settings = resolved
+        app.state.db_engine = db_engine
+        app.state.session_factory = create_session_factory(db_engine)
+        app.state.http_client = http_client
+        app.state.example_api_client = ExampleAPIClient(
+            http_client,
+            max_retries=resolved.example_api_max_retries,
+            base_delay=resolved.example_api_retry_base_delay_seconds,
+            max_delay=resolved.example_api_retry_max_delay_seconds,
+        )
+        try:
+            yield
+        finally:
+            logger.info("Shutting down {}", resolved.app_name)
+            await http_client.aclose()
+            await db_engine.dispose()
+
+    docs_url = "/docs" if resolved.docs_enabled else None
+    redoc_url = "/redoc" if resolved.docs_enabled else None
+    openapi_url = "/openapi.json" if resolved.docs_enabled else None
+
+    app = FastAPI(
+        title=resolved.app_name,
+        version=resolved.app_version,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
+        openapi_url=openapi_url,
+        lifespan=lifespan,
+        telemetry=build_telemetry_config(resolved),
+    )
+
+    app.add_middleware(RequestIDMiddleware)
+    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=resolved.max_request_body_bytes)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved.cors_allowed_origins,
+        allow_credentials=resolved.cors_allow_credentials,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    if resolved.trusted_hosts and resolved.trusted_hosts != ["*"]:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=resolved.trusted_hosts)
+
+    register_exception_handlers(app)
+    app.include_router(health_router)
+    app.include_router(api_v1_router, prefix=resolved.api_v1_prefix)
+    return app
+
+
+app = create_app()

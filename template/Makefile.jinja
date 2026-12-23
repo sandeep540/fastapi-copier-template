@@ -1,0 +1,49 @@
+.PHONY: install dev test test-unit test-integration {% if include_schemathesis %}test-contract {% endif %}lint typecheck format docker-build up down db-migrate db-revision skills
+
+install:
+	uv sync --locked
+
+dev:
+	uv run fastapi dev src/{{ package_name }}/main.py --host 0.0.0.0 --port $${PORT:-8000}
+
+test:
+	uv run pytest -n auto --cov={{ package_name }} --cov-report=term-missing
+
+test-unit:
+	uv run pytest -m unit -n auto --cov={{ package_name }} --cov-report=term-missing
+
+test-integration:
+	uv run pytest -m integration --cov={{ package_name }} --cov-report=term-missing
+{% if include_schemathesis %}
+test-contract:
+	uv run pytest -m contract
+{% endif %}
+lint:
+	uv run ruff check .
+	uv run ruff format --check .
+
+typecheck:
+	uv run pyright
+
+format:
+	uv run ruff format .
+	uv run ruff check --fix .
+
+docker-build:
+	docker build -t {{ project_slug }}:local .
+
+up:
+	docker compose -f compose.yaml -f compose.dev.yaml up --build
+
+down:
+	docker compose -f compose.yaml -f compose.dev.yaml down
+
+db-migrate:
+	uv run alembic upgrade head
+
+db-revision:
+	@test -n "$(MSG)" || (echo "Usage: make db-revision MSG='describe change'" && exit 1)
+	uv run alembic revision --autogenerate -m "$(MSG)"
+
+skills:
+	uvx library-skills install --skill fastapi --yes

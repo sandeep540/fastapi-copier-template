@@ -1,0 +1,64 @@
+"""HTTP routes for the items domain."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from {{ package_name }}.domains.items.schemas import ItemCreate, ItemListResponse, ItemRead, ItemUpdate
+from {{ package_name }}.domains.items.service import ItemService
+from {{ package_name }}.infrastructure.database import get_db_session
+
+router = APIRouter(prefix="/items", tags=["items"])
+
+
+def get_item_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ItemService:
+    return ItemService(session)
+
+
+@router.get("", response_model=ItemListResponse, status_code=status.HTTP_200_OK)
+async def list_items(
+    service: Annotated[ItemService, Depends(get_item_service)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ItemListResponse:
+    return await service.list_items(limit=limit, offset=offset)
+
+
+@router.post("", response_model=ItemRead, status_code=status.HTTP_201_CREATED)
+async def create_item(
+    payload: ItemCreate,
+    service: Annotated[ItemService, Depends(get_item_service)],
+) -> ItemRead:
+    return await service.create_item(payload)
+
+
+@router.get("/{item_id}", response_model=ItemRead, status_code=status.HTTP_200_OK)
+async def get_item(
+    item_id: uuid.UUID,
+    service: Annotated[ItemService, Depends(get_item_service)],
+) -> ItemRead:
+    return await service.get_item(item_id)
+
+
+@router.patch("/{item_id}", response_model=ItemRead, status_code=status.HTTP_200_OK)
+async def update_item(
+    item_id: uuid.UUID,
+    payload: ItemUpdate,
+    service: Annotated[ItemService, Depends(get_item_service)],
+) -> ItemRead:
+    return await service.update_item(item_id, payload)
+
+
+@router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_item(
+    item_id: uuid.UUID,
+    service: Annotated[ItemService, Depends(get_item_service)],
+) -> Response:
+    await service.delete_item(item_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

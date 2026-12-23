@@ -1,0 +1,205 @@
+"""Centralized Loguru logging with pretty/JSON output, context correlation, and redaction."""
+
+from __future__ import annotations
+
+import contextvars
+import json
+import logging
+import re
+import sys
+import traceback
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
+
+if TYPE_CHECKING:
+    from loguru import Record
+
+    from {{ package_name }}.core.config import Settings
+
+request_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "request_id", default=None
+)
+
+_SENSITIVE_KEY_PATTERN = re.compile(
+    r"(?i)(authorization|password|passwd|secret|token|api[_-]?key|cookie|set-cookie|credential)"
+)
+_INLINE_SECRET_PATTERN = re.compile(
+    r"(?i)((?:authorization|password|passwd|secret|token|api[_-]?key)\s*[:=]\s*)"
+    r"((?:Bearer\s+)?[^\s,;\"']+)"
+)
+_REDACTED = "[REDACTED]"
+
+
+def redact_value(key: str, value: Any) -> Any:
+    """Redact sensitive values recursively by key name or inline pattern."""
+    if _SENSITIVE_KEY_PATTERN.search(key):
+        return _REDACTED
+    if isinstance(value, dict):
+        return {k: redact_value(str(k), v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_value(key, item) for item in value]
+    if isinstance(value, str):
+        return redact_text(value)
+    return value
+
+
+def redact_text(text: str) -> str:
+    """Redact common credential key=value patterns from log messages."""
+    return _INLINE_SECRET_PATTERN.sub(lambda match: f"{match.group(1)}{_REDACTED}", text)
+
+
+def _get_trace_context() -> tuple[str | None, str | None]:
+    """Return (trace_id, span_id) from the active OpenTelemetry span, if any."""
+    try:
+        from opentelemetry import trace
+
+        span = trace.get_current_span()
+        ctx = span.get_span_context()
+        if ctx and ctx.is_valid:
+            return format(ctx.trace_id, "032x"), format(ctx.span_id, "016x")
+    except Exception:
+        return None, None
+    return None, None
+
+
+def _build_json_payload(
+    record: dict[str, Any],
+    *,
+    service: str,
+    environment: str,
+    include_backtrace: bool,
+) -> dict[str, Any]:
+    trace_id, span_id = _get_trace_context()
+    payload: dict[str, Any] = {
+        "timestamp": record["time"].astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        "severity": record["level"].name,
+        "message": redact_text(record["message"]),
+        "service": service,
+        "environment": environment,
+        "module": record["name"],
+        "function": record["function"],
+        "line": record["line"],
+        "request_id": request_id_var.get(),
+        "trace_id": trace_id,
+        "span_id": span_id,
+    }
+
+    extra = record.get("extra") or {}
+    if extra:
+        sanitized_extra = {k: redact_value(str(k), v) for k, v in extra.items()}
+        payload["extra"] = sanitized_extra
+
+    exc = record.get("exception")
+    if exc is not None:
+        exc_type, exc_value, exc_tb = exc
+        exc_info: dict[str, Any] = {
+            "type": exc_type.__name__ if exc_type else None,
+            "message": redact_text(str(exc_value)) if exc_value is not None else None,
+        }
+        if include_backtrace and exc_tb is not None:
+            exc_info["traceback"] = redact_text(
+                "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+            )
+        payload["exception"] = exc_info
+
+    return payload
+
+
+def _make_json_sink(
+    *,
+    service: str,
+    environment: str,
+    include_backtrace: bool,
+    stream: Any = None,
+):
+    target = stream if stream is not None else sys.stdout
+
+    def sink(message: Any) -> None:
+        payload = _build_json_payload(
+            message.record,
+            service=service,
+            environment=environment,
+            include_backtrace=include_backtrace,
+        )
+        target.write(json.dumps(payload, default=str) + "\n")
+        target.flush()
+
+    return sink
+
+
+def _pretty_format(record: Record) -> str:
+    req_id = request_id_var.get()
+    req_suffix = f" | req={req_id}" if req_id else ""
+    safe_message = redact_text(record["message"]).replace("{", {% raw %}"{{"{% endraw %}).replace("}", {% raw %}"}}"{% endraw %})
+    record["extra"]["_safe_message"] = safe_message
+    record["extra"]["_req_suffix"] = req_suffix
+    return (
+        "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | "
+        "<level>{level: <8}</level> | "
+        "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan>"
+        "{extra[_req_suffix]} | "
+        "{extra[_safe_message]}\n{exception}"
+    )
+
+
+class _InterceptHandler(logging.Handler):
+    """Bridge standard library / Uvicorn logs into Loguru."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            level: str | int = logger.level(record.levelname).name
+        except ValueError:
+            level = record.levelno
+
+        frame = logging.currentframe()
+        depth = 2
+        while frame and frame.f_code.co_filename == logging.__file__:
+            frame = frame.f_back
+            depth += 1
+
+        logger.opt(depth=depth, exception=record.exc_info).log(level, record.getMessage())
+
+
+def format_utc_now() -> str:
+    """Return an ISO-8601 UTC timestamp string."""
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def configure_logging(settings: Settings, *, stream: Any = None) -> None:
+    """Configure Loguru once at application startup (stdout only, no log files)."""
+    target = stream if stream is not None else sys.stdout
+    logger.remove()
+
+    if settings.log_format == "json":
+        logger.add(
+            _make_json_sink(
+                service=settings.otel_service_name,
+                environment=settings.environment,
+                include_backtrace=settings.log_include_backtrace,
+                stream=target,
+            ),
+            level=settings.log_level.upper(),
+            backtrace=settings.log_include_backtrace,
+            diagnose=settings.log_include_diagnose,
+            enqueue=False,
+        )
+    else:
+        logger.add(
+            target,
+            format=_pretty_format,
+            level=settings.log_level.upper(),
+            colorize=False,
+            backtrace=settings.log_include_backtrace,
+            diagnose=settings.log_include_diagnose,
+            enqueue=False,
+        )
+
+    # Intercept stdlib/uvicorn loggers so output format stays consistent.
+    logging.root.handlers = [_InterceptHandler()]
+    logging.root.setLevel(settings.log_level.upper())
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        stdlib_logger = logging.getLogger(name)
+        stdlib_logger.handlers = []
+        stdlib_logger.propagate = True

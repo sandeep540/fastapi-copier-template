@@ -1,0 +1,16 @@
+"""OpenAPI contract tests powered by Schemathesis."""
+
+from __future__ import annotations
+
+import pytest
+import schemathesis
+from fastapi import FastAPI
+
+pytestmark = pytest.mark.contract
+
+
+def test_openapi_schema_loads_in_schemathesis(app: FastAPI) -> None:
+    schema = schemathesis.openapi.from_asgi("/openapi.json", app)
+    assert schema["/health/live"]["GET"] is not None
+    assert schema["/api/v1/items"]["GET"] is not None
+    assert schema["/api/v1/integrations/example-api/resources/{resource_id}"]["GET"] is not None

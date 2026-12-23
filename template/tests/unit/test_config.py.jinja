@@ -1,0 +1,45 @@
+"""Unit tests for Pydantic Settings validation."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from {{ package_name }}.core.config import Settings
+
+
+@pytest.mark.unit
+def test_default_settings_valid() -> None:
+    settings = Settings()
+    assert settings.host == "0.0.0.0"  # noqa: S104
+    assert settings.port == 8000
+    assert settings.api_v1_prefix == "/api/v1"
+    assert settings.example_api_max_retries == 3
+
+
+@pytest.mark.unit
+def test_rejects_wildcard_cors_with_credentials() -> None:
+    with pytest.raises(ValidationError):
+        Settings(cors_allowed_origins=["*"], cors_allow_credentials=True)
+
+
+@pytest.mark.unit
+def test_rejects_api_prefix_without_leading_slash() -> None:
+    with pytest.raises(ValidationError):
+        Settings(api_v1_prefix="api/v1")
+
+
+@pytest.mark.unit
+def test_rejects_max_delay_below_base_delay() -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            example_api_retry_base_delay_seconds=2.0,
+            example_api_retry_max_delay_seconds=0.5,
+        )
+
+
+@pytest.mark.unit
+def test_production_can_disable_docs() -> None:
+    settings = Settings(environment="production", enable_docs=False)
+    assert settings.is_production is True
+    assert settings.docs_enabled is False

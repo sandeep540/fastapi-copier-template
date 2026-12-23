@@ -1,0 +1,48 @@
+# {{ project_name }}
+
+API-only FastAPI service generated from `fastapi-copier-template`.
+
+## Stack
+- Python {{ python_version }} & `uv`
+- FastAPI (native OpenTelemetry) & Pydantic v2
+- PostgreSQL with SQLAlchemy 2.x async, `asyncpg`, and Alembic
+- Loguru structured logging (`pretty` in dev, `json` in prod)
+- Outbound HTTPX `AsyncClient` integration with bounded retries (max 4 attempts)
+- Docker & Docker Compose{% if include_openobserve %} + local OpenObserve{% endif %}
+
+## Quick start
+
+```bash
+cp .env.example .env
+make install
+make up          # starts app + PostgreSQL{% if include_openobserve %} + OpenObserve{% endif %}
+make db-migrate  # run Alembic migrations explicitly
+```
+
+Run tests locally:
+
+```bash
+make test-unit
+make lint
+make typecheck
+{% if include_schemathesis %}make test-contract{% endif %}
+```
+
+## AI development (FastAPI skill)
+
+This project configures `[tool.fastapi] entrypoint` in `pyproject.toml` and installs FastAPI's official agent skill into `.agents/skills` via `library-skills`:
+
+```bash
+make skills
+```
+
+Re-run `make skills` after upgrading FastAPI so your coding agent stays aligned with the installed version.
+
+## Documentation
+- [Architecture](docs/ARCHITECTURE.md)
+- [Development](docs/DEVELOPMENT.md)
+- [Database](docs/DATABASE.md)
+- [Testing](docs/TESTING.md)
+- [Observability](docs/OBSERVABILITY.md)
+- [Deployment](docs/DEPLOYMENT.md)
+- [Security](docs/SECURITY.md)

@@ -1,0 +1,61 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_NAME: "${APP_NAME:-{{ project_name }}}"
+      ENVIRONMENT: "${ENVIRONMENT:-development}"
+      HOST: "0.0.0.0"
+      PORT: "${PORT:-8000}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      LOG_FORMAT: "${LOG_FORMAT:-{{ default_log_format }}}"
+      LOG_INCLUDE_BACKTRACE: "${LOG_INCLUDE_BACKTRACE:-false}"
+      LOG_INCLUDE_DIAGNOSE: "${LOG_INCLUDE_DIAGNOSE:-false}"
+      DATABASE_URL: "${DATABASE_URL:-postgresql+asyncpg://app:app@db:5432/{{ package_name }}}"
+      EXAMPLE_API_BASE_URL: "${EXAMPLE_API_BASE_URL:-https://api.example.invalid}"
+      OTEL_SERVICE_NAME: "${OTEL_SERVICE_NAME:-{{ project_slug }}}"
+      FASTAPI_OTEL_AUTO_CONFIGURE: "${FASTAPI_OTEL_AUTO_CONFIGURE:-false}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-{% if include_openobserve %}http://openobserve:5080/api/default{% endif %}}"
+      OTEL_EXPORTER_OTLP_PROTOCOL: "${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}"
+      OTEL_EXPORTER_OTLP_HEADERS: "${OTEL_EXPORTER_OTLP_HEADERS:-}"
+    ports:
+      - "${PORT:-8000}:${PORT:-8000}"
+    depends_on:
+      db:
+        condition: service_healthy
+      {% if include_openobserve %}openobserve:
+        condition: service_started{% endif %}
+    stop_grace_period: 15s
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-app}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-app}"
+      POSTGRES_DB: "${POSTGRES_DB:-{{ package_name }}}"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app} -d ${POSTGRES_DB:-{{ package_name }}}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+{% if include_openobserve %}
+  openobserve:
+    image: openobserve/openobserve:latest
+    environment:
+      ZO_ROOT_USER_EMAIL: "${ZO_ROOT_USER_EMAIL:-root@example.com}"
+      ZO_ROOT_USER_PASSWORD: "${ZO_ROOT_USER_PASSWORD:-change-me-local-only}"
+      ZO_DATA_DIR: /data
+    ports:
+      - "${OPENOBSERVE_PORT:-5080}:5080"
+    volumes:
+      - openobserve_data:/data
+    restart: unless-stopped
+{% endif %}
+volumes:
+  postgres_data:
+  {% if include_openobserve %}openobserve_data:{% endif %}

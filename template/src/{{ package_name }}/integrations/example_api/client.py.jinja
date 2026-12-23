@@ -1,0 +1,292 @@
+"""Outbound HTTPX client with bounded exponential backoff, Retry-After, and method safety."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+import httpx
+from loguru import logger
+from pydantic import ValidationError
+
+from {{ package_name }}.core.exceptions import UpstreamBadResponseError, UpstreamTimeoutError
+
+RETRYABLE_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+SleepFn = Callable[[float], Awaitable[None]]
+JitterFn = Callable[[float], float]
+
+
+def parse_retry_after(
+    value: str | None,
+    *,
+    max_delay: float,
+    now: datetime | None = None,
+) -> float | None:
+    """Parse Retry-After header (delta-seconds or HTTP-date), capped at max_delay."""
+    if not value:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+
+    try:
+        seconds = float(stripped)
+    except ValueError:
+        try:
+            target = parsedate_to_datetime(stripped)
+        except (TypeError, ValueError):
+            return None
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=UTC)
+        current = now or datetime.now(UTC)
+        seconds = (target - current).total_seconds()
+
+    if seconds <= 0:
+        return 0.0
+    return min(seconds, max_delay)
+
+
+def compute_backoff_delay(
+    retry_number: int,
+    *,
+    base_delay: float,
+    max_delay: float,
+    jitter_fn: JitterFn,
+) -> float:
+    """Compute bounded exponential backoff with jitter for a zero-indexed retry number."""
+    jitter = jitter_fn(base_delay)
+    return min(base_delay * (2**retry_number) + jitter, max_delay)
+
+
+def build_async_client(
+    *,
+    base_url: str,
+    timeout_seconds: float,
+    max_connections: int = 20,
+    max_keepalive_connections: int = 10,
+) -> httpx.AsyncClient:
+    """Create a shared AsyncClient configured for application lifespan reuse."""
+    return httpx.AsyncClient(
+        base_url=base_url,
+        timeout=httpx.Timeout(timeout_seconds),
+        limits=httpx.Limits(
+            max_connections=max_connections,
+            max_keepalive_connections=max_keepalive_connections,
+        ),
+        headers={"Accept": "application/json"},
+    )
+
+
+class ExampleAPIClient:
+    """HTTPX wrapper enforcing at most 1 initial attempt + 3 retries (4 total attempts)."""
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        max_retries: int = 3,
+        base_delay: float = 0.2,
+        max_delay: float = 2.0,
+        sleep_fn: SleepFn = asyncio.sleep,
+        jitter_fn: JitterFn | None = None,
+    ) -> None:
+        self._client = client
+        self._max_retries = min(max(max_retries, 0), 3)
+        self._base_delay = base_delay
+        self._max_delay = max_delay
+        self._sleep_fn = sleep_fn
+        self._jitter_fn: JitterFn = jitter_fn or (lambda scale: random.uniform(0.0, scale))  # noqa: S311
+
+    def _can_retry_method(self, method: str, idempotency_key: str | None) -> bool:
+        upper = method.upper()
+        if upper in IDEMPOTENT_METHODS:
+            return True
+        return bool(idempotency_key)
+
+    async def request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Perform an HTTP request with method-aware bounded retry and return decoded JSON."""
+        request_headers = dict(headers or {})
+        if idempotency_key:
+            request_headers["Idempotency-Key"] = idempotency_key
+
+        can_retry = self._can_retry_method(method, idempotency_key)
+        max_attempts = (1 + self._max_retries) if can_retry else 1
+        last_error: Exception | None = None
+
+        for attempt in range(1, max_attempts + 1):
+            is_last_attempt = attempt >= max_attempts
+            try:
+                response = await self._client.request(
+                    method=method.upper(),
+                    url=path,
+                    json=json_body,
+                    headers=request_headers,
+                )
+            except httpx.TimeoutException as exc:
+                last_error = exc
+                if is_last_attempt:
+                    logger.warning(
+                        "Upstream timeout on attempt {}/{} for {} {}",
+                        attempt,
+                        max_attempts,
+                        method.upper(),
+                        path,
+                    )
+                    raise UpstreamTimeoutError(
+                        "Upstream service timed out.",
+                        internal_context={
+                            "method": method.upper(),
+                            "path": path,
+                            "attempts": attempt,
+                        },
+                    ) from exc
+
+                delay = compute_backoff_delay(
+                    attempt - 1,
+                    base_delay=self._base_delay,
+                    max_delay=self._max_delay,
+                    jitter_fn=self._jitter_fn,
+                )
+                logger.warning(
+                    "Retrying upstream timeout (attempt {}/{}) after {:.3f}s",
+                    attempt,
+                    max_attempts,
+                    delay,
+                )
+                await self._sleep_fn(delay)
+                continue
+            except (httpx.ConnectError, httpx.NetworkError) as exc:
+                last_error = exc
+                if is_last_attempt:
+                    logger.warning(
+                        "Upstream network error on attempt {}/{} for {} {}: {}",
+                        attempt,
+                        max_attempts,
+                        method.upper(),
+                        path,
+                        type(exc).__name__,
+                    )
+                    raise UpstreamBadResponseError(
+                        "Upstream service is unavailable.",
+                        internal_context={
+                            "method": method.upper(),
+                            "path": path,
+                            "attempts": attempt,
+                            "reason": type(exc).__name__,
+                        },
+                    ) from exc
+
+                delay = compute_backoff_delay(
+                    attempt - 1,
+                    base_delay=self._base_delay,
+                    max_delay=self._max_delay,
+                    jitter_fn=self._jitter_fn,
+                )
+                logger.warning(
+                    "Retrying upstream network error {} (attempt {}/{}) after {:.3f}s",
+                    type(exc).__name__,
+                    attempt,
+                    max_attempts,
+                    delay,
+                )
+                await self._sleep_fn(delay)
+                continue
+
+            status_code = response.status_code
+
+            if status_code in RETRYABLE_STATUS_CODES:
+                retry_after_header = response.headers.get("Retry-After")
+                await response.aclose()
+                if is_last_attempt:
+                    logger.warning(
+                        "Upstream retryable status {} exhausted after {}/{} attempts",
+                        status_code,
+                        attempt,
+                        max_attempts,
+                    )
+                    raise UpstreamBadResponseError(
+                        "Upstream service returned an error.",
+                        internal_context={
+                            "method": method.upper(),
+                            "path": path,
+                            "status_code": status_code,
+                            "attempts": attempt,
+                        },
+                    )
+
+                delay = None
+                if status_code in (429, 503):
+                    delay = parse_retry_after(retry_after_header, max_delay=self._max_delay)
+                if delay is None:
+                    delay = compute_backoff_delay(
+                        attempt - 1,
+                        base_delay=self._base_delay,
+                        max_delay=self._max_delay,
+                        jitter_fn=self._jitter_fn,
+                    )
+
+                logger.warning(
+                    "Retrying upstream status {} (attempt {}/{}) after {:.3f}s",
+                    status_code,
+                    attempt,
+                    max_attempts,
+                    delay,
+                )
+                await self._sleep_fn(delay)
+                continue
+
+            if status_code >= 400:
+                await response.aclose()
+                raise UpstreamBadResponseError(
+                    "Upstream service rejected the request.",
+                    internal_context={
+                        "method": method.upper(),
+                        "path": path,
+                        "status_code": status_code,
+                        "attempts": attempt,
+                    },
+                )
+
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise UpstreamBadResponseError(
+                    "Upstream service returned invalid JSON.",
+                    internal_context={
+                        "method": method.upper(),
+                        "path": path,
+                        "status_code": status_code,
+                    },
+                ) from exc
+            finally:
+                await response.aclose()
+
+        raise UpstreamBadResponseError(
+            "Upstream request failed.",
+            internal_context={"reason": type(last_error).__name__ if last_error else "unknown"},
+        )
+
+    @staticmethod
+    def validate_payload[T](model_cls: type[T], payload: Any) -> T:
+        """Validate upstream JSON payload with a Pydantic model without retrying."""
+        try:
+            return model_cls.model_validate(payload)  # type: ignore[attr-defined]
+        except ValidationError as exc:
+            raise UpstreamBadResponseError(
+                "Upstream service response failed validation.",
+                internal_context={"validation_errors": len(exc.errors())},
+            ) from exc

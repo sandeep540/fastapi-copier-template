@@ -1,0 +1,13 @@
+services:
+  app:
+    environment:
+      ENVIRONMENT: production
+      LOG_LEVEL: INFO
+      LOG_FORMAT: json
+      LOG_INCLUDE_BACKTRACE: "false"
+      LOG_INCLUDE_DIAGNOSE: "false"
+      ENABLE_DOCS: "false"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp

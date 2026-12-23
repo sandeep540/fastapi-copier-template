@@ -1,0 +1,28 @@
+"""API routes demonstrating outbound REST API consumption."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Request, status
+
+from {{ package_name }}.integrations.example_api.schemas import ExternalResourceResponse
+from {{ package_name }}.integrations.example_api.service import ExampleAPIService
+
+router = APIRouter(prefix="/integrations/example-api", tags=["integrations"])
+
+
+def get_example_api_service(request: Request) -> ExampleAPIService:
+    return ExampleAPIService(request.app.state.example_api_client)
+
+
+@router.get(
+    "/resources/{resource_id}",
+    response_model=ExternalResourceResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def fetch_external_resource(
+    resource_id: str,
+    service: Annotated[ExampleAPIService, Depends(get_example_api_service)],
+) -> ExternalResourceResponse:
+    return await service.get_resource(resource_id)

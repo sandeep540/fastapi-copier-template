@@ -1,0 +1,57 @@
+"""Unit tests for application creation, lifespan, and health probes."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+
+@pytest.mark.unit
+async def test_liveness_returns_ok(async_client: httpx.AsyncClient) -> None:
+    response = await async_client.get("/health/live")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.unit
+async def test_readiness_returns_ok_when_db_ready(app: FastAPI) -> None:
+    with patch(
+        "{{ package_name }}.api.v1.health.check_database_ready",
+        new=AsyncMock(return_value=True),
+    ):
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                response = await client.get("/health/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.unit
+async def test_readiness_returns_503_without_leaking_details(app: FastAPI) -> None:
+    with patch(
+        "{{ package_name }}.api.v1.health.check_database_ready",
+        new=AsyncMock(return_value=False),
+    ):
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                response = await client.get("/health/ready")
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+
+
+@pytest.mark.unit
+async def test_lifespan_initializes_and_closes_shared_resources(app: FastAPI) -> None:
+    async with app.router.lifespan_context(app):
+        assert app.state.db_engine is not None
+        assert app.state.http_client is not None
+        assert not app.state.http_client.is_closed
+    assert app.state.http_client.is_closed

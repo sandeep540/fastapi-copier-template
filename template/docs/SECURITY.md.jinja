@@ -1,0 +1,15 @@
+# Security Baseline
+
+This API template applies secure defaults without bundling authentication or authorization:
+- **Secrets**: supplied via environment variables / platform secret injection; `.env` is gitignored.
+- **CORS**: explicit allowlist (`CORS_ALLOWED_ORIGINS`). Wildcard `*` is rejected when `CORS_ALLOW_CREDENTIALS=true`.
+- **Trusted Hosts**: configurable via `TRUSTED_HOSTS`.
+- **Body Size Limit**: enforced via `MAX_REQUEST_BODY_BYTES` middleware.
+- **Error Responses**: RFC 9457 Problem Details without stack traces or internal payloads.
+- **Logging**: secret/token/password redaction in both `pretty` and `json` formats.
+- **SQL**: parameterized queries via SQLAlchemy 2.x.
+- **Container**: non-root `app` user, read-only root filesystem in `compose.prod.yaml`, debug/reload disabled in production.
+
+## Recommended periodic checks
+- Run `uv audit` (or your preferred dependency vulnerability scanner).
+- Run a secret scanner (e.g., `gitleaks`) locally before pushing commits.

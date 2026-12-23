@@ -1,0 +1,23 @@
+# Database
+
+PostgreSQL is mandatory in every environment. This service uses SQLAlchemy 2.x async with `asyncpg` and Alembic.
+
+## Migrations
+Migrations are **not** run automatically on app startup. Run them as an explicit release step before rolling out new app instances:
+
+```bash
+make db-migrate                    # alembic upgrade head
+make db-revision MSG="add widget"  # autogenerate a new revision
+```
+
+## Connection pool sizing
+Plan capacity using:
+
+```text
+potential connections = application instances × (DATABASE_POOL_SIZE + DATABASE_MAX_OVERFLOW)
+```
+
+Defaults are conservative (`DATABASE_POOL_SIZE=5`, `DATABASE_MAX_OVERFLOW=5`). Adjust them per environment without exceeding PostgreSQL's `max_connections`.
+
+## Safe local cleanup
+`docker compose down` stops containers and keeps volumes. `docker compose down -v` **deletes** persisted local PostgreSQL{% if include_openobserve %} and OpenObserve{% endif %} data.

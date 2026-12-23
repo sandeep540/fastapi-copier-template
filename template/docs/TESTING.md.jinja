@@ -1,0 +1,9 @@
+# Testing
+
+## Categories
+- **Unit (`make test-unit`)**: fast, isolated tests using Pytest, `pytest-asyncio`, `pytest-xdist`, and offline RESPX mocks for `example_api`.
+- **Integration (`make test-integration`)**: runs against a real PostgreSQL instance configured via `TEST_DATABASE_URL`, including Alembic upgrade/downgrade verification.
+{% if include_schemathesis %}- **Contract (`make test-contract`)**: validates the generated OpenAPI schema with Schemathesis.{% endif %}
+
+## Outbound HTTP retry coverage
+`tests/unit/test_example_api_client.py` mocks all upstream responses offline with RESPX and injects a fake sleep function so tests complete immediately without external network calls.

@@ -1,0 +1,75 @@
+_min_copier_version: "9.4.0"
+_subdirectory: template
+_answers_file: .copier-answers.yml
+
+_exclude:
+  - "{% if not include_openobserve %}docker/observability{% endif %}"
+  - "{% if not include_openobserve %}docker/observability/**{% endif %}"
+  - "{% if not include_schemathesis %}tests/contract{% endif %}"
+  - "{% if not include_schemathesis %}tests/contract/**{% endif %}"
+
+_message_after_copy: |
+  Generated {{ project_name }} ({{ project_slug }}).
+
+  Next steps:
+    cd {{ project_slug }}
+    make dev
+    make test-unit
+
+  Optional FastAPI AI skill (installed automatically during generation when uvx is available):
+    make skills
+
+project_name:
+  type: str
+  help: Human-readable project name (e.g. "Orders API")
+  validator: >-
+    {% if not project_name.strip() %}Project name is required.{% endif %}
+
+project_slug:
+  type: str
+  help: URL- and directory-safe slug derived from project_name
+  default: "{{ project_name | lower | replace(' ', '-') | replace('_', '-') }}"
+  validator: >-
+    {% if not (project_slug | regex_search('^[a-z][a-z0-9-]*$')) %}
+    Use lowercase letters, digits, and hyphens, starting with a letter.
+    {% endif %}
+
+package_name:
+  type: str
+  help: Python package name derived from project_slug
+  default: "{{ project_slug | replace('-', '_') }}"
+  validator: >-
+    {% if not (package_name | regex_search('^[a-z][a-z0-9_]*$')) %}
+    Use lowercase letters, digits, and underscores, starting with a letter.
+    {% endif %}
+
+python_version:
+  type: str
+  help: Target Python version (standard GIL-enabled CPython)
+  default: "3.14"
+
+include_openobserve:
+  type: bool
+  help: Include local OpenObserve observability stack in Docker Compose?
+  default: true
+
+include_schemathesis:
+  type: bool
+  help: Include Schemathesis OpenAPI contract tests?
+  default: true
+
+default_log_format:
+  type: str
+  help: Default Loguru format for local development
+  default: pretty
+  choices:
+    - pretty
+    - json
+
+_tasks:
+  - command: "uv lock"
+    when: "{{ _copier_operation == 'copy' }}"
+  - command: "uv sync --locked"
+    when: "{{ _copier_operation == 'copy' }}"
+  - command: "uvx library-skills install --skill fastapi --yes"
+    when: "{{ _copier_operation == 'copy' }}"

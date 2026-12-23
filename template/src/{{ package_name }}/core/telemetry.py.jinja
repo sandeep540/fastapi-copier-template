@@ -1,0 +1,35 @@
+"""Native FastAPI OpenTelemetry configuration.
+
+Metric naming conventions (keep labels low-cardinality only):
+- Do NOT use request_id, user_id, raw URLs containing IDs, or exception messages as labels.
+- Prefer route templates, HTTP method, status class/code, and upstream service name.
+"""
+
+from __future__ import annotations
+
+from collections.abc import MutableMapping
+from typing import TYPE_CHECKING, Any
+
+from fastapi.telemetry._api import TelemetryConfig
+
+if TYPE_CHECKING:
+    from {{ package_name }}.core.config import Settings
+
+EXCLUDED_TELEMETRY_PATHS = frozenset({"/health/live", "/health/ready"})
+
+
+def should_exclude_scope(scope: MutableMapping[str, Any]) -> bool:
+    """Exclude noisy probe endpoints from native FastAPI OpenTelemetry."""
+    return scope.get("path") in EXCLUDED_TELEMETRY_PATHS
+
+
+def build_telemetry_config(settings: Settings) -> TelemetryConfig:
+    """Build the native FastAPI `telemetry` configuration dictionary."""
+    return {
+        "tracing": settings.otel_tracing_enabled,
+        "metrics": settings.otel_metrics_enabled,
+        "logs": settings.otel_logs_enabled,
+        "operation_spans": settings.otel_operation_spans_enabled,
+        "exclude": should_exclude_scope,
+        "auto_configure": settings.fastapi_otel_auto_configure,
+    }

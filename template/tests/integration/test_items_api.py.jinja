@@ -1,0 +1,46 @@
+"""PostgreSQL integration tests for the items CRUD API."""
+
+from __future__ import annotations
+
+import os
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL not set")
+async def test_items_crud_lifecycle(app: FastAPI) -> None:
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            created = await client.post(
+                "/api/v1/items",
+                json={"name": "Widget", "description": "Sample item"},
+            )
+            assert created.status_code == 201
+            item = created.json()
+            item_id = item["id"]
+
+            fetched = await client.get(f"/api/v1/items/{item_id}")
+            assert fetched.status_code == 200
+            assert fetched.json()["name"] == "Widget"
+
+            updated = await client.patch(
+                f"/api/v1/items/{item_id}",
+                json={"name": "Widget v2"},
+            )
+            assert updated.status_code == 200
+            assert updated.json()["name"] == "Widget v2"
+
+            listed = await client.get("/api/v1/items?limit=10&offset=0")
+            assert listed.status_code == 200
+            assert any(row["id"] == item_id for row in listed.json()["items"])
+
+            deleted = await client.delete(f"/api/v1/items/{item_id}")
+            assert deleted.status_code == 204
+
+            missing = await client.get(f"/api/v1/items/{item_id}")
+            assert missing.status_code == 404

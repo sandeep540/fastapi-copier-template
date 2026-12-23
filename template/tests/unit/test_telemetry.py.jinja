@@ -1,0 +1,33 @@
+"""Unit tests for native FastAPI OpenTelemetry configuration."""
+
+from __future__ import annotations
+
+import pytest
+
+from {{ package_name }}.core.config import Settings
+from {{ package_name }}.core.telemetry import build_telemetry_config, should_exclude_scope
+
+
+@pytest.mark.unit
+def test_telemetry_config_reflects_settings() -> None:
+    settings = Settings(
+        otel_tracing_enabled=True,
+        otel_metrics_enabled=True,
+        otel_logs_enabled=False,
+        otel_operation_spans_enabled=True,
+        fastapi_otel_auto_configure=False,
+    )
+    config = build_telemetry_config(settings)
+    assert config.get("tracing") is True
+    assert config.get("metrics") is True
+    assert config.get("logs") is False
+    assert config.get("operation_spans") is True
+    assert config.get("auto_configure") is False
+    assert callable(config.get("exclude"))
+
+
+@pytest.mark.unit
+def test_health_probes_excluded_from_telemetry() -> None:
+    assert should_exclude_scope({"path": "/health/live"}) is True
+    assert should_exclude_scope({"path": "/health/ready"}) is True
+    assert should_exclude_scope({"path": "/api/v1/items"}) is False
